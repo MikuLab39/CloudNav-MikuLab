@@ -825,7 +825,7 @@ async function loadThemeSync() {
 async function loadHomepageTheme() {
     if (!themeSyncEnabled || !CONFIG.apiBase) return;
     try {
-        const res = await fetch(`${CONFIG.apiBase}/api/storage?getConfig=website`, {
+        const res = await fetch(CONFIG.apiBase + '/api/storage?getConfig=website', {
             headers: { 'x-auth-password': CONFIG.password, ...(CONFIG.authTimestamp ? { 'x-auth-issued-at': CONFIG.authTimestamp } : {}) }
         });
         if (!res.ok) return;
@@ -1269,7 +1269,7 @@ async function loadThemeSync() {
 async function loadHomepageTheme() {
     if (!themeSyncEnabled || !CONFIG.apiBase) return;
     try {
-        const res = await fetch(`${CONFIG.apiBase}/api/storage?getConfig=website`, {
+        const res = await fetch(CONFIG.apiBase + '/api/storage?getConfig=website', {
             headers: { 'x-auth-password': CONFIG.password, ...(CONFIG.authTimestamp ? { 'x-auth-issued-at': CONFIG.authTimestamp } : {}) }
         });
         if (!res.ok) return;
