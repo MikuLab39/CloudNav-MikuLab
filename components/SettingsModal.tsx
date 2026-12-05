@@ -462,23 +462,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message?.type === 'open-sidepanel') {
-        const targetWindowId = message.windowId || sender.tab?.windowId;
-        if (targetWindowId) {
-            setUiMode('sidepanel').then(() => chrome.sidePanel.open({ windowId: targetWindowId })).then(() => {
-                sendResponse({ ok: true });
-            }).catch((error) => {
-                console.error('Failed to open side panel', error);
-                sendResponse({ ok: false });
-            });
-            return true;
-        }
-    }
-    if (message?.type === 'switch-to-popup') {
-        setUiMode('popup').then(() => {
+    if (message?.type === 'switch-to-sidepanel' || message?.type === 'switch-to-popup') {
+        const mode = message.type === 'switch-to-sidepanel' ? 'sidepanel' : 'popup';
+        setUiMode(mode).then(() => {
             sendResponse({ ok: true });
         }).catch((error) => {
-            console.error('Failed to switch to popup', error);
+            console.error('Failed to switch extension mode', error);
             sendResponse({ ok: false });
         });
         return true;
@@ -1175,7 +1164,7 @@ const extPopupHtml = `<!DOCTYPE html>
                     <p id="popupSubtitle"></p>
                 </div>
                 <div style="display:flex; gap:8px;">
-                    <button id="openSidepanel" class="refresh-btn" title="Open side panel">
+                    <button id="openSidepanel" class="refresh-btn" title="Open side panel" disabled>
                         <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
                     </button>
                     <button id="refresh" class="refresh-btn" title="Sync latest data">
@@ -1323,6 +1312,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     refreshBtn.title = t('refresh');
     openSidepanelBtn.title = t('openSidepanel');
 
+    let popupWindowId;
+    chrome.windows.getCurrent().then((currentWindow) => {
+        popupWindowId = currentWindow.id;
+        openSidepanelBtn.disabled = popupWindowId == null;
+    }).catch((error) => {
+        console.error('Failed to get popup window', error);
+    });
+
     let allLinks = [];
     let allCategories = [];
     let activeCategory = 'all';
@@ -1444,8 +1441,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     openSidepanelBtn?.addEventListener('click', async () => {
         try {
-            const currentWindow = await chrome.windows.getCurrent();
-            await chrome.runtime.sendMessage({ type: 'open-sidepanel', windowId: currentWindow.id });
+            // Call open before any await so Chrome can use the button's user gesture.
+            await chrome.sidePanel.open({ windowId: popupWindowId });
+            const result = await chrome.runtime.sendMessage({ type: 'switch-to-sidepanel' });
+            if (!result?.ok) throw new Error('Failed to switch to side panel mode');
             window.close();
         } catch (e) {
             console.error('Open side panel failed', e);
