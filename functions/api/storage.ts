@@ -226,8 +226,7 @@ const normalizeDomain = (rawDomain: string | null) => {
   }
 };
 
-const toBase64 = (buffer: ArrayBuffer) => {
-  const bytes = new Uint8Array(buffer);
+const toBase64 = (bytes: Uint8Array) => {
   let binary = '';
   const chunkSize = 0x8000;
 
@@ -239,19 +238,100 @@ const toBase64 = (buffer: ArrayBuffer) => {
   return btoa(binary);
 };
 
+const MAX_ICON_BYTES = 5 * 1024 * 1024;
+
+const getIconType = (bytes: Uint8Array) => {
+  if (!bytes.length) return null;
+  const prefix = Array.from(bytes.subarray(0, 12), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (prefix.startsWith('00000100') && bytes.length >= 22) return 'image/vnd.microsoft.icon';
+  if (prefix.startsWith('89504e470d0a1a0a')) return 'image/png';
+  if (prefix.startsWith('ffd8ff')) return 'image/jpeg';
+  if (prefix.startsWith('474946383761') || prefix.startsWith('474946383961')) return 'image/gif';
+  if (prefix.startsWith('52494646') && prefix.endsWith('57454250')) return 'image/webp';
+  if (prefix.startsWith('424d')) return 'image/bmp';
+  if (prefix.slice(8) === '6674797061766966' || prefix.slice(8) === '6674797061766973') return 'image/avif';
+
+  const text = new TextDecoder().decode(bytes.subarray(0, 4096));
+  if (/^\s*(?:(?:<\?xml[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE\s+svg[^>]*>)\s*)*<svg(?:\s|\/?>)/i.test(text)) {
+    return 'image/svg+xml';
+  }
+  return null;
+};
+
+const readIconBytes = async (body: ReadableStream<Uint8Array>) => {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_ICON_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+};
+
+const normalizeIconBytes = async (bytes: Uint8Array, encoding: string | null) => {
+  // The runtime can decode a subrequest before exposing the response body.
+  const detectedType = getIconType(bytes);
+  if (detectedType) return `data:${detectedType};base64,${toBase64(bytes)}`;
+
+  const format = encoding === 'br' ? 'brotli' : encoding;
+  if (format !== 'brotli' && format !== 'gzip' && format !== 'deflate') return null;
+  try {
+    const stream = new Blob([new Uint8Array(bytes)]).stream()
+      .pipeThrough(new DecompressionStream(format as CompressionFormat));
+    const decoded = await readIconBytes(stream);
+    if (!decoded) return null;
+    const type = getIconType(decoded);
+    return type ? `data:${type};base64,${toBase64(decoded)}` : null;
+  } catch {
+    return null;
+  }
+};
+
+const normalizeIconDataUrl = async (icon: string) => {
+  const comma = icon.indexOf(',');
+  if (comma === -1 || !/^data:image\//i.test(icon)) return null;
+  const metadata = icon.slice(0, comma);
+  try {
+    const payload = icon.slice(comma + 1);
+    const bytes = /;base64$/i.test(metadata)
+      ? Uint8Array.from(atob(payload), char => char.charCodeAt(0))
+      : new TextEncoder().encode(decodeURIComponent(payload));
+    if (bytes.length > MAX_ICON_BYTES) return null;
+    // Legacy entries dropped Content-Encoding when turning the response into a data URL.
+    return normalizeIconBytes(bytes, bytes[0] === 0x1f && bytes[1] === 0x8b ? 'gzip' : 'br');
+  } catch {
+    return null;
+  }
+};
+
 const fetchAndEncodeImage = async (imageUrl: string) => {
   try {
     const response = await fetch(imageUrl, {
+      headers: { 'Accept-Encoding': 'identity' },
       cf: { cacheTtl: 86400, cacheEverything: true },
     } as CloudflareRequestInit);
 
-    if (!response.ok) return null;
-
-    const arrayBuffer = await response.arrayBuffer();
-    if (!arrayBuffer.byteLength) return null;
-
-    const contentType = response.headers.get('content-type') || 'image/png';
-    return `data:${contentType};base64,${toBase64(arrayBuffer)}`;
+    if (!response.ok || !response.body) return null;
+    const bytes = await readIconBytes(response.body);
+    return bytes && await normalizeIconBytes(bytes, response.headers.get('content-encoding')?.trim().toLowerCase() || null);
   } catch {
     return null;
   }
@@ -362,35 +442,24 @@ export const onRequestGet = async (context: { env: Env; request: Request }) => {
         });
       }
       
-      // 从KV中获取缓存的图标
-      const cachedIcon = await env.CLOUDNAV_KV.get(`favicon:${domain}`);
-      if (cachedIcon && (!shouldFetch || cachedIcon.startsWith('data:'))) {
-        return new Response(JSON.stringify({ icon: cachedIcon, cached: true }), {
-          headers: { 'Content-Type': 'application/json', ...corsHeaders },
-        });
-      }
+      const key = `favicon:${domain}`;
+      const cachedIcon = await env.CLOUDNAV_KV.get(key);
+      const legacyUrl = cachedIcon && /^https?:\/\//i.test(cachedIcon) ? cachedIcon : null;
+      const existingIcon = cachedIcon && !legacyUrl ? await normalizeIconDataUrl(cachedIcon) : null;
+      const icon = existingIcon || (shouldFetch ? await fetchAndEncodeFavicon(domain) : null) || legacyUrl;
 
-      if (shouldFetch) {
-        const fetchedIcon = await fetchAndEncodeFavicon(domain);
-
-        if (fetchedIcon) {
-          await env.CLOUDNAV_KV.put(`favicon:${domain}`, fetchedIcon);
-          return new Response(JSON.stringify({ icon: fetchedIcon, cached: true }), {
-            headers: { 'Content-Type': 'application/json', ...corsHeaders },
-          });
+      if (icon && icon !== cachedIcon) {
+        try {
+          if (await env.CLOUDNAV_KV.get(key) === cachedIcon) {
+            await env.CLOUDNAV_KV.put(key, icon);
+            return buildJsonResponse({ icon, cached: true }, corsHeaders);
+          }
+        } catch (error) {
+          console.error('Failed to update favicon cache', error);
         }
-
-        if (cachedIcon) {
-          return new Response(JSON.stringify({ icon: cachedIcon, cached: true }), {
-            headers: { 'Content-Type': 'application/json', ...corsHeaders },
-          });
-        }
+        return buildJsonResponse({ icon, cached: false }, corsHeaders);
       }
-      
-      // 如果没有缓存，返回空结果
-      return new Response(JSON.stringify({ icon: null, cached: false }), {
-        headers: { 'Content-Type': 'application/json', ...corsHeaders },
-      });
+      return buildJsonResponse({ icon, cached: !!icon }, corsHeaders);
     }
     
     // 从 KV 中读取数据
@@ -532,7 +601,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     if (body.saveConfig === 'favicon') {
       const domain = normalizeDomain(body.domain);
       const { icon } = body;
-      if (!domain || !icon) {
+      if (!domain || typeof icon !== 'string' || !icon) {
         return new Response(JSON.stringify({ error: 'Domain and icon are required' }), {
           status: 400,
           headers: { 'Content-Type': 'application/json', ...corsHeaders },
@@ -546,13 +615,11 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         }
       }
       
-      let finalIcon = icon;
-      if (!finalIcon.startsWith('data:')) {
-        const isCustomImageUrl = /^https?:\/\//i.test(finalIcon);
-        finalIcon = isCustomImageUrl
-          ? await fetchAndEncodeImage(finalIcon)
+      const finalIcon = /^data:/i.test(icon)
+        ? await normalizeIconDataUrl(icon)
+        : /^https?:\/\//i.test(icon)
+          ? await fetchAndEncodeImage(icon)
           : await fetchAndEncodeFavicon(domain);
-      }
 
       if (!finalIcon) {
         return new Response(JSON.stringify({ error: 'Failed to fetch favicon' }), {
