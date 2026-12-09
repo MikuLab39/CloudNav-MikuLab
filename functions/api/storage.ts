@@ -1,6 +1,7 @@
 interface Env {
   CLOUDNAV_KV: any;
   PASSWORD: string;
+  ASSETS?: { fetch: (request: Request) => Promise<Response> };
 }
 
 type CloudflareRequestInit = RequestInit & {
@@ -14,6 +15,7 @@ interface WebsiteConfig {
   title?: string;
   navTitle?: string;
   favicon?: string;
+  faviconThumbnail?: string;
   theme?: { mode?: 'light' | 'dark' | 'system' };
   cardStyle?: 'detailed' | 'simple';
   requirePasswordOnVisit?: boolean;
@@ -344,6 +346,62 @@ const getSiteIconUrl = (url: URL) => {
   return iconUrl;
 };
 
+const BUNDLED_SITE_ICON = {
+  sourceHash: 'f38cbcfb9e71b8ab18501d55e4a203653ea407910055c7b8c253f85703c621ed',
+  version: '47ef0a8aa53b90e4',
+  path: '/site-icons/mikulab-nav-47ef0a8aa53b90e4.png',
+};
+
+const sha256 = async (bytes: Uint8Array) => {
+  const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+};
+
+const thumbnailResponse = (request: Request, body: BodyInit | null, version: string, contentLocation: URL) => {
+  const etag = `"${version}"`;
+  const versioned = new URL(request.url).searchParams.get('v') === version;
+  const headers = {
+    'Content-Type': 'image/png',
+    'Cache-Control': versioned ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+    'ETag': etag,
+    'Content-Location': contentLocation.href,
+    'X-Content-Type-Options': 'nosniff',
+    'Access-Control-Allow-Origin': '*',
+  };
+  const validators = request.headers.get('If-None-Match')?.split(',').map(value => value.trim());
+  if (validators?.some(value => value === '*' || value === etag || value === `W/${etag}`)) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(body, { headers });
+};
+
+const getSiteThumbnail = async (request: Request, env: Env, config: WebsiteConfig) => {
+  const url = new URL(request.url);
+  if (config.faviconThumbnail && config.faviconThumbnail.length <= 32 * 1024) {
+    const thumbnail = await decodeIconDataUrl(config.faviconThumbnail);
+    if (thumbnail?.type === 'image/png' && thumbnail.bytes.length >= 24) {
+      const dimensions = new DataView(thumbnail.bytes.buffer, thumbnail.bytes.byteOffset + 16, 8);
+      if (dimensions.getUint32(0) === 64 && dimensions.getUint32(4) === 64) {
+        const version = (await sha256(thumbnail.bytes)).slice(0, 16);
+        const location = getSiteIconUrl(url);
+        location.searchParams.set('v', version);
+        return thumbnailResponse(request, new Uint8Array(thumbnail.bytes), version, location);
+      }
+    }
+  }
+
+  // Existing deployments of this logo have only the original in KV.
+  if (config.favicon && await sha256(new TextEncoder().encode(config.favicon)) === BUNDLED_SITE_ICON.sourceHash) {
+    const location = new URL(BUNDLED_SITE_ICON.path, url);
+    const asset = await env.ASSETS?.fetch(new Request(location, { headers: { 'Accept-Encoding': 'identity' } }));
+    if (asset?.ok && asset.headers.get('Content-Type') === 'image/png' && !asset.headers.has('Content-Encoding')) {
+      return thumbnailResponse(request, asset.body, BUNDLED_SITE_ICON.version, location);
+    }
+    return new Response(null, { status: 302, headers: { Location: location.href, 'Cache-Control': 'public, max-age=300' } });
+  }
+  return null;
+};
+
 const getSiteIconSource = (favicon: string | undefined, url: URL) => {
   if (!favicon) return null;
   if (/^data:image\//i.test(favicon)) return favicon;
@@ -474,6 +532,10 @@ export const onRequestGet = async (context: { env: Env; request: Request }) => {
     // Keep the configured logo in website_config so bookmarks can reference it without copying it.
     if (getConfig === 'siteIcon') {
       const source = getSiteIconSource(websiteConfig.favicon, url);
+      if (source) {
+        const thumbnail = await getSiteThumbnail(request, env, websiteConfig);
+        if (thumbnail) return thumbnail;
+      }
       if (source && !/^data:/i.test(source)) return Response.redirect(source, 302);
       const icon = source && await decodeIconDataUrl(source);
       if (!icon) return new Response(null, { status: 404 });

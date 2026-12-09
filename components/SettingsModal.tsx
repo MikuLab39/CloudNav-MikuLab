@@ -85,6 +85,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSiteChange = async (key: keyof SiteSettings, value: any) => {
     setLocalSiteSettings(prev => {
         const next = { ...prev, [key]: value };
+        if (key === 'favicon' && value !== prev.favicon) delete next.faviconThumbnail;
         
         // 如果是身份验证过期天数修改，立即保存到 KV 空间
         if (key === 'passwordExpiryDays' && authToken) {
@@ -219,8 +220,13 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleSave = async () => {
+    let nextSiteSettings = localSiteSettings;
+    if (nextSiteSettings.favicon && !nextSiteSettings.faviconThumbnail) {
+      const thumbnail = await generateIconCanvas(64);
+      if (thumbnail) nextSiteSettings = { ...nextSiteSettings, faviconThumbnail: thumbnail.toDataURL('image/png') };
+    }
     openedSiteSettingsRef.current = null;
-    onSave(localConfig, localSiteSettings);
+    onSave(localConfig, nextSiteSettings);
     await saveCategoryLockConfigToKV();
     onClose();
   };
@@ -1612,7 +1618,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   );
 
-  const generateIconBlob = async (): Promise<Blob | null> => {
+  const generateIconCanvas = async (size: number): Promise<HTMLCanvasElement | null> => {
      const iconUrl = localSiteSettings.favicon;
      if (!iconUrl) return null;
 
@@ -1621,28 +1627,31 @@ document.addEventListener('DOMContentLoaded', async () => {
          img.crossOrigin = "anonymous";
          img.src = iconUrl;
 
-         await new Promise((resolve, reject) => {
-             img.onload = resolve;
-             img.onerror = reject;
-         });
+         const timer = window.setTimeout(() => img.removeAttribute('src'), 3000);
+         try {
+             await img.decode();
+         } finally {
+             window.clearTimeout(timer);
+         }
 
          const canvas = document.createElement('canvas');
-         canvas.width = 128;
-         canvas.height = 128;
+         canvas.width = size;
+         canvas.height = size;
          const ctx = canvas.getContext('2d');
          if (!ctx) throw new Error('Canvas error');
 
-         ctx.drawImage(img, 0, 0, 128, 128);
-
-         return new Promise((resolve) => {
-             canvas.toBlob((blob) => {
-                 resolve(blob);
-             }, 'image/png');
-         });
+         ctx.imageSmoothingQuality = 'high';
+         ctx.drawImage(img, 0, 0, size, size);
+         return canvas;
      } catch (e) {
          console.error(e);
          return null;
      }
+  };
+
+  const generateIconBlob = async (): Promise<Blob | null> => {
+    const canvas = await generateIconCanvas(128);
+    return canvas ? new Promise(resolve => canvas.toBlob(resolve, 'image/png')) : null;
   };
 
   const handleDownloadIcon = async () => {

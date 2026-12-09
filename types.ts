@@ -28,6 +28,7 @@ export interface SiteSettings {
   title: string;
   navTitle: string;
   favicon: string;
+  faviconThumbnail?: string;
   cardStyle: 'detailed' | 'simple';
   requirePasswordOnVisit: boolean;
   passwordExpiryDays: number; // 密码过期天数，0表示永久不退出

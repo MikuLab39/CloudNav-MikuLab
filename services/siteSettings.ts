@@ -27,6 +27,7 @@ export function normalizeSiteSettings(s?: Partial<SiteSettings> | null): SiteSet
     title:                  s?.title || base.title,
     navTitle:               s?.navTitle || base.navTitle,
     favicon:                s?.favicon ?? base.favicon,
+    faviconThumbnail:       s?.faviconThumbnail,
     cardStyle:              s?.cardStyle || base.cardStyle,
     requirePasswordOnVisit: s?.requirePasswordOnVisit ?? base.requirePasswordOnVisit,
     passwordExpiryDays:     s?.passwordExpiryDays ?? base.passwordExpiryDays,
