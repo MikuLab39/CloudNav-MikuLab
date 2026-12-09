@@ -743,15 +743,37 @@ const extSidebarHtml = `<!DOCTYPE html>
 </body>
 </html>`;
 
+const extThemeSyncJs = `const THEME_SYNC_KEY = 'cloudnav_extension_theme_sync_with_homepage';
+let homepageThemeRequest;
+
+async function syncHomepageTheme(enabled) {
+    homepageThemeRequest?.abort();
+    if (enabled === false || !CONFIG.apiBase) {
+        document.body.classList.remove('theme-sync', 'dark');
+        return;
+    }
+
+    const request = new AbortController();
+    homepageThemeRequest = request;
+    try {
+        const res = await fetch(CONFIG.apiBase + '/api/storage?getConfig=theme', { signal: request.signal });
+        if (!res.ok) return;
+        const { mode } = await res.json();
+        if (request.signal.aborted || !['light', 'dark', 'system'].includes(mode)) return;
+        const isDark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.body.classList.toggle('dark', isDark);
+        document.body.classList.add('theme-sync');
+    } catch (_) {}
+}`;
+
 const extSidebarJs = `const CONFIG = ${extensionConfigJson};
 const CACHE_KEY = 'cloudnav_data';
 const LANGUAGE_KEY = 'cloudnav_extension_language';
 const OPEN_LINKS_IN_NEW_TAB_KEY = 'cloudnav_extension_open_links_in_new_tab';
-const THEME_SYNC_KEY = 'cloudnav_extension_theme_sync_with_homepage';
+${extThemeSyncJs}
 
 let currentLanguage = 'en';
 let openLinksInNewTab = false;
-let themeSyncEnabled = true;
 
 const I18N = {
     en: {
@@ -804,27 +826,6 @@ async function loadLinkOpenMode() {
     return openLinksInNewTab;
 }
 
-async function loadThemeSync() {
-    const data = await chrome.storage.local.get(THEME_SYNC_KEY);
-    themeSyncEnabled = data[THEME_SYNC_KEY] !== false;
-    document.body.classList.toggle('theme-sync', themeSyncEnabled);
-    return themeSyncEnabled;
-}
-
-async function loadHomepageTheme() {
-    if (!themeSyncEnabled || !CONFIG.apiBase) return;
-    try {
-        const res = await fetch(CONFIG.apiBase + '/api/storage?getConfig=website', {
-            headers: { 'x-auth-password': CONFIG.password, ...(CONFIG.authTimestamp ? { 'x-auth-issued-at': CONFIG.authTimestamp } : {}) }
-        });
-        if (!res.ok) return;
-        const website = await res.json();
-        const theme = website?.theme || {};
-        const isDark = theme.mode === 'dark' || (theme.mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-        document.body.classList.toggle('dark', isDark);
-    } catch (_) {}
-}
-
 async function openLink(url) {
     if (openLinksInNewTab) {
         await chrome.tabs.create({ url, active: true });
@@ -869,10 +870,9 @@ try {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-    await loadLanguage();
-    await loadThemeSync();
-    await loadLinkOpenMode();
-    await loadHomepageTheme();
+    const [, , themeSettings] = await Promise.all([
+        loadLanguage(), loadLinkOpenMode(), chrome.storage.local.get(THEME_SYNC_KEY)
+    ]);
     const container = document.getElementById('content');
     const searchInput = document.getElementById('search');
     const refreshBtn = document.getElementById('refresh');
@@ -1048,9 +1048,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             allLinks = data.links || [];
             allCategories = data.categories || [];
             
-            await chrome.storage.local.set({ [CACHE_KEY]: data });
-            
             render(searchInput.value);
+            chrome.storage.local.set({ [CACHE_KEY]: data }).catch(error => console.error('Failed to cache bookmarks', error));
         } catch (e) {
             container.innerHTML = \`<div class="empty" style="color:#ef4444">\${t('loadFailed')}: \${escapeHtml(e.message)}<br>\${t('refreshHint')}</div>\`;
         } finally {
@@ -1059,6 +1058,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     loadData();
+    syncHomepageTheme(themeSettings[THEME_SYNC_KEY]);
 
     searchInput.addEventListener('input', (e) => render(e.target.value));
     refreshBtn.addEventListener('click', () => loadData(true));
@@ -1085,6 +1085,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (switchPopupBtn) switchPopupBtn.title = t('switchPopup');
                 render(searchInput.value);
             });
+        }
+        if (area === 'local' && changes[THEME_SYNC_KEY]) {
+            syncHomepageTheme(changes[THEME_SYNC_KEY].newValue);
         }
     });
 });`;
@@ -1187,11 +1190,10 @@ const extPopupJs = `const CONFIG = ${extensionConfigJson};
 const CACHE_KEY = 'cloudnav_data';
 const LANGUAGE_KEY = 'cloudnav_extension_language';
 const OPEN_LINKS_IN_NEW_TAB_KEY = 'cloudnav_extension_open_links_in_new_tab';
-const THEME_SYNC_KEY = 'cloudnav_extension_theme_sync_with_homepage';
+${extThemeSyncJs}
 
 let currentLanguage = 'en';
 let openLinksInNewTab = false;
-let themeSyncEnabled = true;
 
 const I18N = {
     en: {
@@ -1248,27 +1250,6 @@ async function loadLinkOpenMode() {
     return openLinksInNewTab;
 }
 
-async function loadThemeSync() {
-    const data = await chrome.storage.local.get(THEME_SYNC_KEY);
-    themeSyncEnabled = data[THEME_SYNC_KEY] !== false;
-    document.body.classList.toggle('theme-sync', themeSyncEnabled);
-    return themeSyncEnabled;
-}
-
-async function loadHomepageTheme() {
-    if (!themeSyncEnabled || !CONFIG.apiBase) return;
-    try {
-        const res = await fetch(CONFIG.apiBase + '/api/storage?getConfig=website', {
-            headers: { 'x-auth-password': CONFIG.password, ...(CONFIG.authTimestamp ? { 'x-auth-issued-at': CONFIG.authTimestamp } : {}) }
-        });
-        if (!res.ok) return;
-        const website = await res.json();
-        const theme = website?.theme || {};
-        const isDark = theme.mode === 'dark' || (theme.mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-        document.body.classList.toggle('dark', isDark);
-    } catch (_) {}
-}
-
 async function openLink(url) {
     if (openLinksInNewTab) {
         await chrome.tabs.create({ url, active: true });
@@ -1295,10 +1276,9 @@ function getCategoryName(category) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-    await loadLanguage();
-    await loadThemeSync();
-    await loadLinkOpenMode();
-    await loadHomepageTheme();
+    const [, , themeSettings] = await Promise.all([
+        loadLanguage(), loadLinkOpenMode(), chrome.storage.local.get(THEME_SYNC_KEY)
+    ]);
     const content = document.getElementById('content');
     const chips = document.getElementById('chips');
     const searchInput = document.getElementById('search');
@@ -1479,9 +1459,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             const data = await res.json();
             allLinks = data.links || [];
             allCategories = data.categories || [];
-            await chrome.storage.local.set({ [CACHE_KEY]: data });
             renderChips();
             render();
+            chrome.storage.local.set({ [CACHE_KEY]: data }).catch(error => console.error('Failed to cache bookmarks', error));
         } catch (e) {
             content.innerHTML = \`<div class="empty" style="color:#ef4444">\${t('loadFailed')}<br>\${escapeHtml(e.message)}</div>\`;
         } finally {
@@ -1510,11 +1490,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             });
         }
         if (area === 'local' && changes[THEME_SYNC_KEY]) {
-            loadThemeSync().then(() => loadHomepageTheme());
+            syncHomepageTheme(changes[THEME_SYNC_KEY].newValue);
         }
     });
 
     loadData();
+    syncHomepageTheme(themeSettings[THEME_SYNC_KEY]);
 });`;
 
 const extOptionsHtml = `<!DOCTYPE html>

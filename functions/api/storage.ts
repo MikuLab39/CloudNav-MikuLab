@@ -14,6 +14,7 @@ interface WebsiteConfig {
   title?: string;
   navTitle?: string;
   favicon?: string;
+  theme?: { mode?: 'light' | 'dark' | 'system' };
   cardStyle?: 'detailed' | 'simple';
   requirePasswordOnVisit?: boolean;
   passwordExpiryDays?: number;
@@ -455,6 +456,11 @@ export const onRequestGet = async (context: { env: Env; request: Request }) => {
     }
     
     // 如果是获取网站配置请求
+    if (getConfig === 'theme') {
+      const mode = websiteConfig.theme?.mode;
+      return buildJsonResponse({ mode: mode === 'light' || mode === 'dark' ? mode : 'system' }, corsHeaders);
+    }
+
     if (getConfig === 'website') {
       return new Response(JSON.stringify({
         requirePasswordOnVisit: false,
