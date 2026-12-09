@@ -772,11 +772,70 @@ async function syncHomepageTheme(enabled) {
     } catch (_) {}
 }`;
 
+const extSiteIconJs = `const SITE_ICON_CACHE_KEY = 'cloudnav_site_icon';
+const SITE_ICON_URL = /^https?:/i.test(CONFIG.apiBase) ? new URL('/api/storage?getConfig=siteIcon', CONFIG.apiBase).href : '';
+let localSiteIcon;
+let siteIconSyncing = false;
+
+function isSiteIconLink(link) {
+    return !!SITE_ICON_URL && link.icon === SITE_ICON_URL;
+}
+
+function siteIconSrc() {
+    return localSiteIcon?.dataUrl || chrome.runtime.getURL('icon.png');
+}
+
+function useSiteIcon(entry) {
+    if (entry?.url !== SITE_ICON_URL || !entry?.dataUrl?.startsWith('data:image/png;base64,')) return;
+    localSiteIcon = entry;
+    document.querySelectorAll('img[data-site-icon]').forEach(img => { img.src = entry.dataUrl; });
+}
+
+async function loadSiteIcon() {
+    if (!SITE_ICON_URL) return;
+    try {
+        const stored = await chrome.storage.local.get(SITE_ICON_CACHE_KEY);
+        useSiteIcon(stored[SITE_ICON_CACHE_KEY]);
+        if (localSiteIcon) return;
+
+        const seed = await fetch(chrome.runtime.getURL('site-icon.json'));
+        if (seed.ok) useSiteIcon(await seed.json());
+        if (localSiteIcon) {
+            chrome.storage.local.set({ [SITE_ICON_CACHE_KEY]: localSiteIcon }).catch(() => {});
+        }
+    } catch (_) {}
+}
+
+async function syncSiteIcon(links) {
+    if (siteIconSyncing || !links.some(isSiteIconLink)) return;
+    siteIconSyncing = true;
+    try {
+        const headers = localSiteIcon?.etag ? { 'If-None-Match': localSiteIcon.etag } : {};
+        const response = await fetch(SITE_ICON_URL, { headers, cache: 'no-cache', signal: AbortSignal.timeout(5000) });
+        if (response.status === 304 || !response.ok) return;
+        const etag = response.headers.get('ETag');
+        if (!etag || etag === localSiteIcon?.etag || response.headers.get('Content-Type')?.split(';')[0] !== 'image/png') return;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length < 24 || bytes.length > 32768) return;
+        const dimensions = new DataView(bytes.buffer, 16, 8);
+        if (dimensions.getUint32(0) !== 64 || dimensions.getUint32(4) !== 64) return;
+        const dataUrl = 'data:image/png;base64,' + btoa(String.fromCharCode(...bytes));
+        const entry = { url: SITE_ICON_URL, etag, dataUrl };
+        useSiteIcon(entry);
+        await chrome.storage.local.set({ [SITE_ICON_CACHE_KEY]: entry });
+    } catch (_) {
+        // A failed refresh leaves the local icon available offline.
+    } finally {
+        siteIconSyncing = false;
+    }
+}`;
+
 const extSidebarJs = `const CONFIG = ${extensionConfigJson};
 const CACHE_KEY = 'cloudnav_data';
 const LANGUAGE_KEY = 'cloudnav_extension_language';
 const OPEN_LINKS_IN_NEW_TAB_KEY = 'cloudnav_extension_open_links_in_new_tab';
 ${extThemeSyncJs}
+${extSiteIconJs}
 
 let currentLanguage = 'en';
 let openLinksInNewTab = false;
@@ -877,7 +936,7 @@ try {
 
 document.addEventListener('DOMContentLoaded', async () => {
     const [, , themeSettings] = await Promise.all([
-        loadLanguage(), loadLinkOpenMode(), chrome.storage.local.get(THEME_SYNC_KEY)
+        loadLanguage(), loadLinkOpenMode(), chrome.storage.local.get(THEME_SYNC_KEY), loadSiteIcon()
     ]);
     const container = document.getElementById('content');
     const searchInput = document.getElementById('search');
@@ -1001,10 +1060,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             \`;
             
             catLinks.forEach(link => {
-                const iconSrc = getFaviconUrl(link.url);
+                const useLocalIcon = isSiteIconLink(link);
+                const iconSrc = useLocalIcon ? siteIconSrc() : getFaviconUrl(link.url);
                 html += \`
                     <a href="\${escapeHtml(link.url)}" class="link-item">
-                        <div class="link-icon"><img src="\${escapeHtml(iconSrc)}" /></div>
+                        <div class="link-icon"><img \${useLocalIcon ? 'data-site-icon' : ''} src="\${escapeHtml(iconSrc)}" /></div>
                         <div class="link-info">
                             <div class="link-title">\${escapeHtml(link.title)}</div>
                         </div>
@@ -1034,6 +1094,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     allLinks = data.links || [];
                     allCategories = data.categories || [];
                     render(searchInput.value);
+                    syncSiteIcon(allLinks);
                     return;
                 }
             }
@@ -1055,6 +1116,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             allCategories = data.categories || [];
             
             render(searchInput.value);
+            syncSiteIcon(allLinks);
             chrome.storage.local.set({ [CACHE_KEY]: data }).catch(error => console.error('Failed to cache bookmarks', error));
         } catch (e) {
             container.innerHTML = \`<div class="empty" style="color:#ef4444">\${t('loadFailed')}: \${escapeHtml(e.message)}<br>\${t('refreshHint')}</div>\`;
@@ -1197,6 +1259,7 @@ const CACHE_KEY = 'cloudnav_data';
 const LANGUAGE_KEY = 'cloudnav_extension_language';
 const OPEN_LINKS_IN_NEW_TAB_KEY = 'cloudnav_extension_open_links_in_new_tab';
 ${extThemeSyncJs}
+${extSiteIconJs}
 
 let currentLanguage = 'en';
 let openLinksInNewTab = false;
@@ -1283,7 +1346,7 @@ function getCategoryName(category) {
 
 document.addEventListener('DOMContentLoaded', async () => {
     const [, , themeSettings] = await Promise.all([
-        loadLanguage(), loadLinkOpenMode(), chrome.storage.local.get(THEME_SYNC_KEY)
+        loadLanguage(), loadLinkOpenMode(), chrome.storage.local.get(THEME_SYNC_KEY), loadSiteIcon()
     ]);
     const content = document.getElementById('content');
     const chips = document.getElementById('chips');
@@ -1392,9 +1455,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         content.innerHTML = filteredLinks.map((link) => {
             const category = allCategories.find((item) => item.id === link.categoryId);
+            const useLocalIcon = isSiteIconLink(link);
+            const iconSrc = useLocalIcon ? siteIconSrc() : getFaviconUrl(link);
             return \`
                 <a class="card" href="\${escapeHtml(link.url)}">
-                    <div class="icon"><img src="\${escapeHtml(getFaviconUrl(link))}" alt=""></div>
+                    <div class="icon"><img \${useLocalIcon ? 'data-site-icon' : ''} src="\${escapeHtml(iconSrc)}" alt=""></div>
                     <div class="meta">
                         <div class="title">\${escapeHtml(link.title)}</div>
                         <div class="url">\${escapeHtml(getHostname(link.url))}</div>
@@ -1449,6 +1514,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     allCategories = cached[CACHE_KEY].categories || [];
                     renderChips();
                     render();
+                    syncSiteIcon(allLinks);
                     return;
                 }
             }
@@ -1467,6 +1533,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             allCategories = data.categories || [];
             renderChips();
             render();
+            syncSiteIcon(allLinks);
             chrome.storage.local.set({ [CACHE_KEY]: data }).catch(error => console.error('Failed to cache bookmarks', error));
         } catch (e) {
             content.innerHTML = \`<div class="empty" style="color:#ef4444">\${t('loadFailed')}<br>\${escapeHtml(e.message)}</div>\`;
@@ -1684,7 +1751,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         zip.file("options.html", extOptionsHtml);
         zip.file("options.js", extOptionsJs);
         
-        const iconBlob = await generateIconBlob();
+        const [iconBlob, bundledSiteIcon] = await Promise.all([generateIconBlob(), getBundledSiteIcon()]);
+        if (bundledSiteIcon) zip.file('site-icon.json', JSON.stringify(bundledSiteIcon));
         if (iconBlob) {
             zip.file("icon.png", iconBlob);
         } else {
@@ -1707,6 +1775,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         alert("打包下载失败");
     } finally {
         setIsZipping(false);
+    }
+  };
+
+  const getBundledSiteIcon = async () => {
+    try {
+      const url = new URL('/api/storage?getConfig=siteIcon', extensionApiBase).href;
+      const response = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(5000) });
+      const etag = response.headers.get('ETag');
+      if (!response.ok || !etag || response.headers.get('Content-Type')?.split(';')[0] !== 'image/png') return null;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.length < 24 || bytes.length > 32768) return null;
+      const dimensions = new DataView(bytes.buffer, 16, 8);
+      if (dimensions.getUint32(0) !== 64 || dimensions.getUint32(4) !== 64) return null;
+      return { url, etag, dataUrl: 'data:image/png;base64,' + btoa(String.fromCharCode(...bytes)) };
+    } catch {
+      return null;
     }
   };
 

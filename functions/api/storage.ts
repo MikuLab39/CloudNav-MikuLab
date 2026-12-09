@@ -61,7 +61,7 @@ const getCorsHeaders = (request: Request) => {
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': `Content-Type, x-auth-password, ${AUTH_TIME_HEADER}, ${CATEGORY_LOCK_TOKEN_HEADER}, ${CATEGORY_LOCK_TIME_HEADER}`,
+    'Access-Control-Allow-Headers': `Content-Type, If-None-Match, x-auth-password, ${AUTH_TIME_HEADER}, ${CATEGORY_LOCK_TOKEN_HEADER}, ${CATEGORY_LOCK_TIME_HEADER}`,
   };
 };
 
@@ -367,6 +367,7 @@ const thumbnailResponse = (request: Request, body: BodyInit | null, version: str
     'Content-Location': contentLocation.href,
     'X-Content-Type-Options': 'nosniff',
     'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'ETag',
   };
   const validators = request.headers.get('If-None-Match')?.split(',').map(value => value.trim());
   if (validators?.some(value => value === '*' || value === etag || value === `W/${etag}`)) {
